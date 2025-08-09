@@ -43,23 +43,15 @@ public:
  
     Stage(sc_module_name name, int depth);
     
-    // Public methods
-    void set_pipeline_depth(int depth);
-    
     // Required for processes
     SC_HAS_PROCESS(Stage);
     
 private:
     // Private methods
-    void resize_pipeline(int depth);
     void sequential_logic();
     
 
 };
-
-
- 
-
 
 
 // ================== Template Implementations ==================
@@ -82,22 +74,7 @@ template<typename T>
     dont_initialize();
 }
 
-template<typename T>
-void Stage<T>::set_pipeline_depth(int depth) {
-    // 由于使用了 SystemC 信号，运行时不支持改变信号数量
-    assert(depth == pipeline_depth && "pipeline depth is fixed after elaboration when using sc_signal");
-    resize_pipeline(depth);
-}
-
-template<typename T>
-void Stage<T>::resize_pipeline(int depth) {
-    // 信号个数固定，不重新创建，只清空数据与有效位
-    pipeline_depth = depth;
-    pipeline_data.assign(pipeline_depth, T());
-    for (int i = 0; i < pipeline_depth; ++i) {
-        pipeline_valid[i].write(false);
-    }
-}
+ 
 
 template<typename T>
 void Stage<T>::sequential_logic() {
