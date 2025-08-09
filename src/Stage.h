@@ -11,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 #include <systemc.h>
+#include <sysc/utils/sc_vector.h>
 #include <queue>
 #include <cassert>
 
@@ -36,10 +37,10 @@ public:
     
     // Internal pipeline storage
     std::vector<T> pipeline_data;
-    std::vector<bool> pipeline_valid;
+    sc_core::sc_vector< sc_core::sc_signal<bool> > pipeline_valid;
     
     // Constructors
-    Stage(sc_module_name);
+ 
     Stage(sc_module_name name, int depth);
     
     // Public methods
@@ -51,142 +52,117 @@ public:
 private:
     // Private methods
     void resize_pipeline(int depth);
-    void combinational_logic();
     void sequential_logic();
+    
+
 };
 
-// ============================================================================
-// IMPLEMENTATION
-// ============================================================================
 
-// Default constructor implementation
-template<typename T>
-inline Stage<T>::Stage(sc_module_name) : pipeline_depth(1) {
-    assert(pipeline_depth > 0 && "Pipeline depth must be greater than 0");
-    
-    SC_METHOD(combinational_logic);
-    sensitive << in_vld << out_rdy << reset;
-    
-    SC_THREAD(sequential_logic);
-    sensitive << clk.pos();
-    
-    // Initialize pipeline
-    resize_pipeline(pipeline_depth);
-}
+ 
 
-// Constructor with depth parameter
-template<typename T>
-inline Stage<T>::Stage(sc_module_name name, int depth) : sc_module(name), pipeline_depth(depth) {
-    assert(pipeline_depth > 0 && "Pipeline depth must be greater than 0");
-    
-    SC_METHOD(combinational_logic);
-    sensitive << in_vld << out_rdy << reset;
-    
-    SC_THREAD(sequential_logic);
-    sensitive << clk.pos();
-    
-    // Initialize pipeline
-    resize_pipeline(pipeline_depth);
-}
 
-// Set pipeline depth
+
+// ================== Template Implementations ==================
+
 template<typename T>
-inline void Stage<T>::set_pipeline_depth(int depth) {
-    assert(depth > 0 && "Pipeline depth must be greater than 0");
+    Stage<T>::Stage(sc_module_name name, int depth)
+        : sc_module(name), pipeline_depth(0), pipeline_valid("pipeline_valid") {
+    assert(depth >= 1 && "pipeline depth must be >= 1");
+
+    // Fixed pipeline depth at elaboration for signals
     pipeline_depth = depth;
-    resize_pipeline(pipeline_depth);
+    pipeline_data.assign(pipeline_depth, T());
+    pipeline_valid.init(pipeline_depth);
+    for (int i = 0; i < pipeline_depth; ++i) {
+        pipeline_valid[i].write(false);
+    }
+
+    SC_METHOD(sequential_logic);
+    sensitive << clk.pos();
+    dont_initialize();
 }
 
-// Resize pipeline
 template<typename T>
-inline void Stage<T>::resize_pipeline(int depth) {
-    pipeline_data.resize(depth);
-    pipeline_valid.resize(depth, false);
-    
-    // Initialize all stages as invalid
-    for(int i = 0; i < depth; i++) {
-        pipeline_valid[i] = false;
+void Stage<T>::set_pipeline_depth(int depth) {
+    // 由于使用了 SystemC 信号，运行时不支持改变信号数量
+    assert(depth == pipeline_depth && "pipeline depth is fixed after elaboration when using sc_signal");
+    resize_pipeline(depth);
+}
+
+template<typename T>
+void Stage<T>::resize_pipeline(int depth) {
+    // 信号个数固定，不重新创建，只清空数据与有效位
+    pipeline_depth = depth;
+    pipeline_data.assign(pipeline_depth, T());
+    for (int i = 0; i < pipeline_depth; ++i) {
+        pipeline_valid[i].write(false);
     }
 }
 
-
-
-// Combinational logic - handles ready/valid signals
 template<typename T>
-inline void Stage<T>::combinational_logic() {
-    if(reset.read()) {
-        in_rdy.write(true);
+void Stage<T>::sequential_logic() {
+    // Synchronous process triggered on clk.pos()
+    if (reset.read()) {
+        // Synchronous reset
+        in_rdy.write(false);
         out_vld.write(false);
+        out_data.write(T());
+        for (int i = 0; i < pipeline_depth; ++i) {
+            pipeline_valid[i].write(false);
+            pipeline_data[i] = T();
+        }
         return;
     }
-    
-    // Output valid when last stage has valid data
-    bool last_stage_valid = pipeline_valid[pipeline_depth-1];
-    out_vld.write(last_stage_valid);
-    
-    // Output data from last stage
-    if(pipeline_valid[pipeline_depth-1]) {
-        out_data.write(pipeline_data[pipeline_depth-1]);
-    }
-    
-    // Input ready logic: can accept data if first stage is empty or pipeline can shift
-    bool can_shift = true;
-    
-    // Check from back to front if we can shift
-    for(int i = pipeline_depth-1; i >= 0; i--) {
-        if(pipeline_valid[i]) {
-            if(i == pipeline_depth-1) {
-                // Last stage needs downstream ready to shift
-                can_shift = out_rdy.read();
-            } else {
-                // Other stages need next stage empty to shift
-                can_shift = !pipeline_valid[i+1];
-            }
-            if(!can_shift) break;
-        }
-    }
-    
-    bool first_stage_ready = !pipeline_valid[0] || can_shift;
-    in_rdy.write(first_stage_ready);
-}
 
-// Sequential logic - handles data movement on clock edge
-template<typename T>
-inline void Stage<T>::sequential_logic() {
-    while(true) {
-        wait();
-        
-        if(reset.read()) {
-            // Reset all pipeline stages
-            for(int i = 0; i < pipeline_depth; i++) {
-                pipeline_valid[i] = false;
-            }
-            continue;
+    // Drive outputs from current state (registered outputs)
+    out_vld.write(pipeline_valid[pipeline_depth - 1].read());
+    if (pipeline_valid[pipeline_depth - 1].read()) {
+        out_data.write(pipeline_data[pipeline_depth - 1]);
+    } else {
+        out_data.write(T());
+    }
+
+    // Compute next state
+    std::vector<T> next_data = pipeline_data;
+    std::vector<bool> next_valid(pipeline_depth, false);
+    for (int i = 0; i < pipeline_depth; ++i) {
+        next_valid[i] = pipeline_valid[i].read();
+    }
+
+    const bool consumer_ready = out_rdy.read();
+
+    // 1) Consume tail if ready
+    if (next_valid[pipeline_depth - 1] && consumer_ready) {
+        next_valid[pipeline_depth - 1] = false;
+    }
+
+    // 2) Shift forward from tail to head using next_valid for cascading moves
+    for (int i = pipeline_depth - 1; i >= 1; --i) {
+        const bool next_stage_empty = !next_valid[i];
+        if (pipeline_valid[i - 1].read() && next_stage_empty) {
+            next_data[i] = pipeline_data[i - 1];
+            next_valid[i] = true;
+            next_valid[i - 1] = false;
         }
-        
-        // Handle pipeline movement from back to front
-        // First check if we can shift the pipeline
-        bool can_shift = true;
-        if(pipeline_valid[pipeline_depth-1] && !out_rdy.read()) {
-            can_shift = false;
-        }
-        
-        if(can_shift) {
-            // Shift data forward
-            for(int i = pipeline_depth-1; i > 0; i--) {
-                if(pipeline_valid[i-1]) {
-                    pipeline_data[i] = pipeline_data[i-1];
-                    pipeline_valid[i] = true;
-                    pipeline_valid[i-1] = false;
-                }
-            }
-            
-            // Handle input stage
-            if(in_vld.read() && in_rdy.read()) {
-                pipeline_data[0] = in_data.read();
-                pipeline_valid[0] = true;
-            }
-        }
+    }
+
+    // 3) Determine if we can accept input in THIS cycle (before writing new input)
+    const bool can_accept_now = !next_valid[0];
+
+    // 4) Capture new input if handshake (this cycle)
+    if (in_vld.read() && can_accept_now) {
+        next_data[0] = in_data.read();
+        next_valid[0] = true;
+    }
+
+    // 5) Input readiness for NEXT cycle is based on state after this cycle's write
+    const bool can_accept_next = !next_valid[0];
+    in_rdy.write(can_accept_next);
+
+    // 6) Commit next state
+    pipeline_data.swap(next_data);
+    for (int i = 0; i < pipeline_depth; ++i) {
+        pipeline_valid[i].write(next_valid[i]);
     }
 }
 
