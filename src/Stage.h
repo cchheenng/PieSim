@@ -49,6 +49,7 @@ public:
 private:
     // Private methods
     void sequential_logic();
+    void comb_logic();
     
 
 };
@@ -72,6 +73,13 @@ template<typename T>
     SC_METHOD(sequential_logic);
     sensitive << clk.pos();
     dont_initialize();
+
+    // Combinational readiness
+    SC_METHOD(comb_logic);
+    sensitive << reset << out_rdy;
+    for (int i = 0; i < pipeline_depth; ++i) {
+        sensitive << pipeline_valid[i];
+    }
 }
 
  
@@ -81,7 +89,6 @@ void Stage<T>::sequential_logic() {
     // Synchronous process triggered on clk.pos()
     if (reset.read()) {
         // Synchronous reset
-        in_rdy.write(false);
         out_vld.write(false);
         out_data.write(T());
         for (int i = 0; i < pipeline_depth; ++i) {
@@ -132,15 +139,42 @@ void Stage<T>::sequential_logic() {
         next_valid[0] = true;
     }
 
-    // 5) Input readiness for NEXT cycle is based on state after this cycle's write
-    const bool can_accept_next = !next_valid[0];
-    in_rdy.write(can_accept_next);
-
-    // 6) Commit next state
+    // 5) Commit next state
     pipeline_data.swap(next_data);
     for (int i = 0; i < pipeline_depth; ++i) {
         pipeline_valid[i].write(next_valid[i]);
     }
+}
+
+template<typename T>
+void Stage<T>::comb_logic() {
+    // Combinational in_rdy based on current occupancy and downstream readiness
+    if (reset.read()) {
+        in_rdy.write(false);
+        return;
+    }
+
+    // Snapshot current valid bits
+    std::vector<bool> curr_valid(pipeline_depth, false);
+    for (int i = 0; i < pipeline_depth; ++i) {
+        curr_valid[i] = pipeline_valid[i].read();
+    }
+
+    // Predict this-cycle shifts due to consumer readiness
+    // Note: This is a look-ahead within the same cycle to reflect can_accept_now
+    if (curr_valid[pipeline_depth - 1] && out_rdy.read()) {
+        curr_valid[pipeline_depth - 1] = false;
+    }
+    for (int i = pipeline_depth - 1; i >= 1; --i) {
+        const bool next_stage_empty = !curr_valid[i];
+        if (pipeline_valid[i - 1].read() && next_stage_empty) {
+            curr_valid[i] = true;
+            curr_valid[i - 1] = false;
+        }
+    }
+
+    const bool can_accept_now = !curr_valid[0];
+    in_rdy.write(can_accept_now);
 }
 
 #endif
