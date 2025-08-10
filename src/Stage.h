@@ -43,7 +43,6 @@ public:
     sc_core::sc_vector< sc_core::sc_signal<bool> > pipeline_valid;
     
     // Constructors
- 
     Stage(sc_module_name name, int depth);
     
     // Debug function to check pipeline state
@@ -73,28 +72,23 @@ private:
     // Private methods
     void sequential_logic();
     void comb_logic();
-    
-
 };
-
 
 // ================== Template Implementations ==================
 
 template<typename T>
-    Stage<T>::Stage(sc_module_name name, int depth)
-        : sc_module(name), pipeline_depth(0), pipeline_valid("pipeline_valid") {
+Stage<T>::Stage(sc_module_name name, int depth)
+    : sc_module(name), pipeline_depth(depth), pipeline_valid("pipeline_valid", depth) {
     assert(depth >= 1 && "pipeline depth must be >= 1");
 
-    // Fixed pipeline depth at elaboration for signals
-    pipeline_depth = depth;
+    // Initialize pipeline data
     pipeline_data.assign(pipeline_depth, T());
-    pipeline_valid.init(pipeline_depth);
     for (int i = 0; i < pipeline_depth; ++i) {
         pipeline_valid[i].write(false);
     }
 
     SC_METHOD(sequential_logic);
-    sensitive << clk.pos();
+    sensitive << clk.posedge_event();
     dont_initialize();
 #if STAGE_DEBUG
     std::cout << "Stage constructor: sequential_logic registered on clk.pos()" << std::endl;
@@ -102,13 +96,11 @@ template<typename T>
 
     // Combinational readiness
     SC_METHOD(comb_logic);
-    sensitive << reset << out_rdy;
+    sensitive << reset << out_rdy << in_vld;
     for (int i = 0; i < pipeline_depth; ++i) {
         sensitive << pipeline_valid[i];
     }
 }
-
- 
 
 template<typename T>
 void Stage<T>::sequential_logic() {
@@ -150,17 +142,16 @@ void Stage<T>::sequential_logic() {
         next_valid[pipeline_depth - 1] = false;
     }
 
-    // 2) Shift forward from tail to head using next_valid for cascading moves
+    // 2) Shift forward from tail to head
     for (int i = pipeline_depth - 1; i >= 1; --i) {
-        const bool next_stage_empty = !next_valid[i];
-        if (next_valid[i - 1] && next_stage_empty) {
-            next_data[i] = pipeline_data[i - 1];  // Use original pipeline_data (this is correct)
+        if (!next_valid[i] && next_valid[i - 1]) {
+            next_data[i] = next_data[i - 1];
             next_valid[i] = true;
             next_valid[i - 1] = false;
         }
     }
 
-    // 3) Determine if we can accept input in THIS cycle (before writing new input)
+    // 3) Determine if we can accept input in THIS cycle
     const bool can_accept_now = !next_valid[0];
 
     // 4) Capture new input if handshake (this cycle)
@@ -225,13 +216,11 @@ void Stage<T>::comb_logic() {
     }
 
     // Predict this-cycle shifts due to consumer readiness
-    // Note: This is a look-ahead within the same cycle to reflect can_accept_now
     if (curr_valid[pipeline_depth - 1] && out_rdy.read()) {
         curr_valid[pipeline_depth - 1] = false;
     }
     for (int i = pipeline_depth - 1; i >= 1; --i) {
-        const bool next_stage_empty = !curr_valid[i];
-        if (curr_valid[i - 1] && next_stage_empty) {
+        if (!curr_valid[i] && curr_valid[i - 1]) {
             curr_valid[i] = true;
             curr_valid[i - 1] = false;
         }
