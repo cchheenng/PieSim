@@ -24,7 +24,7 @@ template<typename T>
 SC_MODULE(Stage) {
 public:
     // Input interface
-    sc_in<bool> clk;
+    sc_in_clk clk;
     sc_in<bool> reset;
     sc_in<bool> in_vld;
     sc_in<T> in_data;
@@ -45,33 +45,12 @@ public:
     // Constructors
     Stage(sc_module_name name, int depth);
     
-    // Debug function to check pipeline state
-    void debug_pipeline_state() const {
-        std::cout << "  Pipeline internal state:" << std::endl;
-        std::cout << "    Valid bits: [";
-        for (int i = 0; i < pipeline_depth; ++i) {
-            std::cout << (pipeline_valid[i].read() ? '1' : '0');
-        }
-        std::cout << "]" << std::endl;
-        
-        std::cout << "    Data: [";
-        for (int i = 0; i < pipeline_depth; ++i) {
-            if (pipeline_valid[i].read()) {
-                std::cout << pipeline_data[i] << (i < pipeline_depth - 1 ? ", " : "");
-            } else {
-                std::cout << "X" << (i < pipeline_depth - 1 ? ", " : "");
-            }
-        }
-        std::cout << "]" << std::endl;
-    }
-    
     // Required for processes
     SC_HAS_PROCESS(Stage);
     
 private:
     // Private methods
-    void sequential_logic();
-    void comb_logic();
+    void pipeProcess();
 };
 
 // ================== Template Implementations ==================
@@ -87,27 +66,15 @@ Stage<T>::Stage(sc_module_name name, int depth)
         pipeline_valid[i].write(false);
     }
 
-    SC_METHOD(sequential_logic);
-    sensitive << clk.posedge_event();
+    SC_METHOD(pipeProcess);
+    sensitive << clk.pos();
     dont_initialize();
-#if STAGE_DEBUG
-    std::cout << "Stage constructor: sequential_logic registered on clk.pos()" << std::endl;
-#endif
 
-    // Combinational readiness
-    SC_METHOD(comb_logic);
-    sensitive << reset << out_rdy << in_vld;
-    for (int i = 0; i < pipeline_depth; ++i) {
-        sensitive << pipeline_valid[i];
-    }
 }
 
 template<typename T>
-void Stage<T>::sequential_logic() {
-#if STAGE_DEBUG
-    std::cout << sc_time_stamp() << " [STAGE ENTRY] sequential_logic called" << std::endl;
-#endif
-    
+void Stage<T>::pipeProcess() {
+
     // Synchronous process triggered on clk.pos()
     if (reset.read()) {
         // Synchronous reset
@@ -120,15 +87,15 @@ void Stage<T>::sequential_logic() {
         return;
     }
 
-    // Drive outputs from current state (registered outputs)
-    out_vld.write(pipeline_valid[pipeline_depth - 1].read());
-    if (pipeline_valid[pipeline_depth - 1].read()) {
-        out_data.write(pipeline_data[pipeline_depth - 1]);
-    } else {
-        out_data.write(T());
+    if(in_vld.read() && in_rdy.read()) {
+        std::cout << sc_time_stamp() << " in_data = " << in_data.read() << std::endl;
     }
 
-    // Compute next state
+    if(out_rdy.read() && out_vld.read()) {
+        std::cout << sc_time_stamp() << " out_data = " << out_data.read() << std::endl;
+    }
+
+    // 1) Consume tail if ready
     std::vector<T> next_data = pipeline_data;
     std::vector<bool> next_valid(pipeline_depth, false);
     for (int i = 0; i < pipeline_depth; ++i) {
@@ -136,8 +103,6 @@ void Stage<T>::sequential_logic() {
     }
 
     const bool consumer_ready = out_rdy.read();
-
-    // 1) Consume tail if ready
     if (next_valid[pipeline_depth - 1] && consumer_ready) {
         next_valid[pipeline_depth - 1] = false;
     }
@@ -152,99 +117,34 @@ void Stage<T>::sequential_logic() {
     }
 
     // 3) Determine if we can accept input in THIS cycle
-    const bool can_accept_now = !next_valid[0];
-
-    // 4) Capture new input if handshake (this cycle)
-#if STAGE_DEBUG
-    std::cout << sc_time_stamp() << " [STAGE CHECK] in_vld=" << in_vld.read() 
-              << " can_accept=" << can_accept_now 
-              << " in_data=" << in_data.read() << std::endl;
-#endif
-    
-    if (in_vld.read() && can_accept_now) {
+    if (in_vld.read() && in_rdy.read()) {
         next_data[0] = in_data.read();
         next_valid[0] = true;
-#if STAGE_DEBUG
-        std::cout << sc_time_stamp() << " [STAGE INPUT] captured data=" << in_data.read() 
-                  << " into next_data[0]" << std::endl;
-#endif
-    }
+    } 
 
-#if STAGE_DEBUG
-    {
-        std::ostringstream nv;
-        nv << "[";
-        for (int i = 0; i < pipeline_depth; ++i) nv << (next_valid[i] ? '1' : '0');
-        nv << "]";
-        std::ostringstream data_str;
-        data_str << " data=[";
-        for (int i = 0; i < pipeline_depth; ++i) {
-            if (next_valid[i]) data_str << next_data[i];
-            else data_str << "X";
-            if (i < pipeline_depth - 1) data_str << ",";
-        }
-        data_str << "]";
-        
-        std::cout << sc_time_stamp() << " [STAGE SEQ] consumer_ready=" << consumer_ready
-                  << " in_vld=" << in_vld.read()
-                  << " can_accept_now=" << can_accept_now
-                  << " next_valid=" << nv.str()
-                  << data_str.str()
-                  << std::endl;
-    }
-#endif
-
-    // 5) Commit next state - ensure data and valid are synchronized
     for (int i = 0; i < pipeline_depth; ++i) {
         pipeline_data[i] = next_data[i];
         pipeline_valid[i].write(next_valid[i]);
     }
-}
 
-template<typename T>
-void Stage<T>::comb_logic() {
-    // Combinational in_rdy based on current occupancy and downstream readiness
-    if (reset.read()) {
-        in_rdy.write(false);
-        return;
+    out_vld.write(next_valid[pipeline_depth - 1]);
+    if (next_valid[pipeline_depth - 1]) {
+        out_data.write(next_data[pipeline_depth - 1]);
+    } else {
+        out_data.write(T());
     }
 
-    // Snapshot current valid bits
-    std::vector<bool> curr_valid(pipeline_depth, false);
+    
+    bool pipe_full = true;
     for (int i = 0; i < pipeline_depth; ++i) {
-        curr_valid[i] = pipeline_valid[i].read();
+        pipe_full = pipe_full && next_valid[i];
     }
+    const bool can_accept_next = !pipe_full || out_rdy.read();
 
-    // Predict this-cycle shifts due to consumer readiness
-    if (curr_valid[pipeline_depth - 1] && out_rdy.read()) {
-        curr_valid[pipeline_depth - 1] = false;
-    }
-    for (int i = pipeline_depth - 1; i >= 1; --i) {
-        if (!curr_valid[i] && curr_valid[i - 1]) {
-            curr_valid[i] = true;
-            curr_valid[i - 1] = false;
-        }
-    }
+    in_rdy.write(can_accept_next);
 
-    const bool can_accept_now = !curr_valid[0];
-    in_rdy.write(can_accept_now);
-
-#if STAGE_DEBUG
-    {
-        std::ostringstream raw, cur;
-        raw << "[";
-        for (int i = 0; i < pipeline_depth; ++i) raw << (pipeline_valid[i].read() ? '1' : '0');
-        raw << "]";
-        cur << "[";
-        for (int i = 0; i < pipeline_depth; ++i) cur << (curr_valid[i] ? '1' : '0');
-        cur << "]";
-        std::cout << sc_time_stamp() << " [STAGE COMB] out_rdy=" << out_rdy.read()
-                  << " raw_valid=" << raw.str()
-                  << " curr_valid=" << cur.str()
-                  << " in_rdy=" << (can_accept_now ? 1 : 0)
-                  << std::endl;
-    }
-#endif
 }
+
+
 
 #endif
