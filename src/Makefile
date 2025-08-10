@@ -17,16 +17,16 @@ LIBDIR = -L$(SYSTEMC_LIBDIR)
 LIBS = -lsystemc -lm
 
 # Target executable
-TARGET = stage_test
+TARGET = fifo_test
 
 # Source files
-SRCS = stage_test.cpp
+SRCS = fifo_test.cpp
 
 # Object files
 OBJS = $(SRCS:.cpp=.o)
 
 # Header dependencies
-HEADERS = Stage.h
+HEADERS = Fifo.h 
 
 # Default target
 all: $(TARGET)
