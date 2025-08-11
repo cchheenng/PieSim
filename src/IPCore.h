@@ -31,12 +31,21 @@ SC_MODULE(IPCore) {
     Stage<PipePacket> pipe_stage;
 
 
-    SC_CTOR(IPCore) {
-        SC_METHOD(process);
-        sensitive << clk.pos();
-        sensitive << reset;
-    }
+    IPCore(sc_module_name name);
+    SC_HAS_PROCESS(IPCore);
+
+};
+
+template <typename T>
+IPCore<T>::IPCore(sc_module_name name) : sc_module(name), pipe_stage("pipe_stage") {
+
+
+
 }
+
+
+
+
 
 
 
