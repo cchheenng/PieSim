@@ -43,9 +43,47 @@ SC_MODULE(IPCoreTest) {
 
 IPCoreTest::IPCoreTest(sc_module_name name, int dma_req_num) : sc_module(name) {
     this->dma_req_cnt = 0;
+
+    SC_METHOD(dmaReqProcess);
+    sensitive << clk.pos();
+    sensitive << reset;
+
+    SC_METHOD(dmaDataProcess);
+    sensitive << clk.pos();
+    sensitive << reset;
+
+    SC_METHOD(pipeProcess);
+    sensitive << clk.pos();
+    sensitive << reset;
 }
 
+void IPCoreTest::dmaReqProcess() {
 
+    if(reset.read()) {
+        dma_req_cnt = 0;
+        dma_rd_req_rdy.write(false);
+    }else {
+        if(dma_req_cnt < dma_req_num) {
+            if(dma_rd_req_vld.read() && dma_rd_req_rdy.read()) {
+                dma_req_cnt++;
+            }
+            dma_rd_req_rdy.write(true);
+        }else {
+            dma_rd_req_rdy.write(false);
+        }
+    }
+}
+
+void IPCoreTest::dmaDataProcess() {
+
+    if(reset.read()) {
+        dma_rd_data_rdy.write(false);
+    }else {
+        if(dma_rd_data_vld.read() && dma_rd_data_rdy.read()) {
+            dma_rd_data_rdy.write(true);
+        }
+    }
+}
 
 
 int main(int argc, char *argv[]) {
